@@ -1,0 +1,21 @@
+[package]
+name = "ostconverter"
+version = "0.1.0"
+edition = "2021"
+description = "Convert an Outlook .ost file into .eml/.mbox so messages can be re-imported into a new Outlook account"
+
+[[bin]]
+name = "ostconverter"
+path = "src/main.rs"
+
+[features]
+# OST/PST reading needs the system libpff. It is OFF by default so the crate
+# (and its unit tests) build with no C dependency; enable for a working binary:
+#   cargo build --release --features libpff
+default = []
+libpff = []
+
+[dependencies]
+clap = { version = "4", features = ["derive"] }
+
+[build-dependencies]
