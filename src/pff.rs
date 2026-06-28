@@ -50,6 +50,13 @@ impl PffFile {
                 ffi::libpff_file_free(&mut handle, ptr::null_mut());
                 return Err(e);
             }
+            // Required so codepage-string (PT_STRING8) bodies are decodable;
+            // otherwise plain-text bodies come back as "not available". 1252
+            // (Windows-1252) is the common default for Outlook stores.
+            let mut cp_err: *mut ffi::libpff_error_t = ptr::null_mut();
+            if ffi::libpff_file_set_ascii_codepage(handle, 1252, &mut cp_err) != 1 && !cp_err.is_null() {
+                ffi::libpff_error_free(&mut cp_err);
+            }
             Ok(PffFile { handle })
         }
     }
@@ -168,13 +175,32 @@ impl Item {
     }
 
     pub fn transport_headers(&self) -> Result<Option<String>, PffError> {
+        // Transport headers come from the generic entry-value accessor (the
+        // dedicated getter is only a header macro), so the size/get calls take
+        // the entry type and can't reuse `get_utf8`.
         unsafe {
-            get_utf8(
-                self.handle,
-                ffi::libpff_message_get_utf8_transport_headers_size,
-                ffi::libpff_message_get_utf8_transport_headers,
-                "transport_headers",
-            )
+            let item = self.handle;
+            let ty = ffi::LIBPFF_ENTRY_TYPE_MESSAGE_TRANSPORT_HEADERS;
+            let mut err: *mut ffi::libpff_error_t = ptr::null_mut();
+            let mut size: usize = 0;
+            let rc = ffi::libpff_message_get_entry_value_utf8_string_size(item, ty, &mut size, &mut err);
+            if rc == 0 || size == 0 {
+                if !err.is_null() {
+                    ffi::libpff_error_free(&mut err);
+                }
+                return Ok(None);
+            }
+            if rc != 1 {
+                return Err(take_error(&mut err, "transport_headers_size"));
+            }
+            let mut buf = vec![0u8; size];
+            if ffi::libpff_message_get_entry_value_utf8_string(item, ty, buf.as_mut_ptr(), size, &mut err) != 1 {
+                return Err(take_error(&mut err, "transport_headers"));
+            }
+            if buf.last() == Some(&0) {
+                buf.pop();
+            }
+            Ok(Some(String::from_utf8_lossy(&buf).into_owned()))
         }
     }
 
@@ -196,6 +222,17 @@ impl Item {
                 ffi::libpff_message_get_html_body_size,
                 ffi::libpff_message_get_html_body,
                 "html_body",
+            )
+        }
+    }
+
+    pub fn rtf_body(&self) -> Result<Option<String>, PffError> {
+        unsafe {
+            get_utf8(
+                self.handle,
+                ffi::libpff_message_get_rtf_body_size,
+                ffi::libpff_message_get_rtf_body,
+                "rtf_body",
             )
         }
     }

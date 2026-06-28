@@ -11,6 +11,7 @@
 //! built and unit-tested.
 
 mod eml;
+mod rtf;
 
 #[cfg(feature = "libpff")]
 mod ffi;
@@ -45,6 +46,10 @@ struct Args {
     /// Output format.
     #[arg(short, long, value_enum, default_value_t = Format::Eml)]
     format: Format,
+
+    /// Log each message as it is created from the .ost.
+    #[arg(short, long)]
+    verbose: bool,
 }
 
 fn main() {
@@ -80,8 +85,24 @@ fn run(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
     fn build_eml(folder: &Item, index: i32) -> Result<String, pff::PffError> {
         let msg = folder.sub_message(index)?;
         let headers = msg.transport_headers()?;
-        let html = msg.html_body()?;
-        let text = msg.plain_text_body()?;
+        let mut html = msg.html_body()?;
+        let mut text = msg.plain_text_body()?;
+
+        // Many Outlook/Exchange messages store the body only as compressed RTF
+        // (no plain/HTML entry). When neither is present, fall back to the RTF
+        // body: reconstruct HTML if it is encapsulated HTML, else plain text.
+        if html.is_none() && text.is_none() {
+            if let Some(rtf) = msg.rtf_body()? {
+                if let Some(body) = crate::rtf::to_body(&rtf) {
+                    if body.is_html {
+                        html = Some(body.content);
+                    } else {
+                        text = Some(body.content);
+                    }
+                }
+            }
+        }
+
         Ok(crate::eml::assemble_eml(
             headers.as_deref(),
             html.as_deref(),
@@ -89,14 +110,17 @@ fn run(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
         ))
     }
 
-    fn export_eml(folder: &Item, index: i32, out_dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
-        let eml = build_eml(folder, index)?;
-        let path = out_dir.join(format!("msg_{index:06}.eml"));
-        fs::File::create(path)?.write_all(eml.as_bytes())?;
-        Ok(())
+    /// One-line description of a message for verbose logging.
+    fn log_msg(out_dir: &Path, index: i32, eml: &str, dest: &str) {
+        let subject = crate::eml::header_value(eml, "Subject").unwrap_or("(no subject)");
+        let from = crate::eml::header_value(eml, "From").unwrap_or("(unknown)");
+        println!(
+            "  [{}] msg {index} -> {dest}  | From: {from} | Subject: {subject}",
+            out_dir.display()
+        );
     }
 
-    fn walk(folder: &Item, out_dir: &Path, format: Format, stats: &mut Stats) -> Result<(), Box<dyn std::error::Error>> {
+    fn walk(folder: &Item, out_dir: &Path, format: Format, verbose: bool, stats: &mut Stats) -> Result<(), Box<dyn std::error::Error>> {
         fs::create_dir_all(out_dir)?;
         stats.folders += 1;
 
@@ -105,8 +129,15 @@ fn run(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
             match format {
                 Format::Eml => {
                     for i in 0..n_msgs {
-                        match export_eml(folder, i, out_dir) {
-                            Ok(()) => stats.messages += 1,
+                        match build_eml(folder, i) {
+                            Ok(eml) => {
+                                let name = format!("msg_{i:06}.eml");
+                                fs::File::create(out_dir.join(&name))?.write_all(eml.as_bytes())?;
+                                if verbose {
+                                    log_msg(out_dir, i, &eml, &name);
+                                }
+                                stats.messages += 1;
+                            }
                             Err(e) => {
                                 stats.errors += 1;
                                 eprintln!("  msg {i} in {}: {e}", out_dir.display());
@@ -120,6 +151,9 @@ fn run(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
                         match build_eml(folder, i) {
                             Ok(eml) => {
                                 mbox.write_all(crate::eml::mbox_entry(&eml).as_bytes())?;
+                                if verbose {
+                                    log_msg(out_dir, i, &eml, "messages.mbox");
+                                }
                                 stats.messages += 1;
                             }
                             Err(e) => {
@@ -139,7 +173,7 @@ fn run(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
             let safe = crate::eml::sanitize(&raw);
             let sub_dir = out_dir.join(if safe.is_empty() { format!("folder_{i}") } else { safe });
             println!("Folder: {}", sub_dir.display());
-            walk(&sub, &sub_dir, format, stats)?;
+            walk(&sub, &sub_dir, format, verbose, stats)?;
         }
         Ok(())
     }
@@ -155,7 +189,7 @@ fn run(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
     let root = file.root_folder()?;
 
     let mut stats = Stats::default();
-    walk(&root, &args.out, args.format, &mut stats)?;
+    walk(&root, &args.out, args.format, args.verbose, &mut stats)?;
 
     println!(
         "\nDone. {} folders, {} messages exported ({} errors) -> {}",

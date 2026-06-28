@@ -18,31 +18,50 @@ format and import that:
 New Outlook (the web wrapper) does **not** import `.pst` at all, so `.eml`/`.mbox`
 is the only route there anyway.
 
-## Dependencies
-
-- Rust (cargo).
-- **libpff** (libyal) — provides the OST/PST parser this links against.
-  - Linux: `apt install libpff-dev` (or build from https://github.com/libyal/libpff).
-  - macOS: `brew install libpff`.
-  - Windows: build libpff from source (MSVC or MSYS2), then point the linker at it:
-    ```
-    set LIBPFF_LIB_DIR=C:\path\to\libpff\lib
-    ```
-    The DLL must also be on `PATH` (or next to the .exe) at runtime.
-
 ## Build
 
+Two build modes:
+
 ```
+# 1. Default — pure Rust, NO native dependency. Builds the binary + runs all
+#    unit tests, but the binary cannot read .ost (it errors at runtime).
 cargo build --release
+
+# 2. With the OST reader (libpff). This is the working converter:
+cargo build --release --features libpff
 ```
 
-`build.rs` links `pff` and honours the `LIBPFF_LIB_DIR` env var for the search path.
+The `libpff` build links the **libyal PFF** C library. A prebuilt **static x64
+MSVC** `libpff.lib` (zlib statically included) is vendored at
+`third_party/libpff/lib/`, so on `x86_64-pc-windows-msvc` the command above
+links with no extra setup and needs no DLL at runtime.
+
+`build.rs` resolution order for the library:
+1. `LIBPFF_LIB_DIR` env var (explicit search path) — use for other platforms.
+2. The vendored `third_party/libpff/lib`.
+
+Library base name: `libpff` on MSVC, `pff` elsewhere (override with
+`LIBPFF_LINK_NAME`).
+
+### Other platforms
+
+- Linux: `apt install libpff-dev` then `LIBPFF_LIB_DIR=/usr/lib cargo build --release --features libpff`.
+- macOS: `brew install libpff`.
+- Rebuilding the vendored Windows lib: the static lib was produced by compiling
+  the libyal `libpff-alpha-20231205` source tree (plus zlib 1.3.1) with MSVC
+  `cl /MD /O2` and `lib`; see `third_party/libpff/build_pff.bat`.
+
+> Note: libpff is LGPL and zlib carries the zlib license; the vendored static
+> archive bundles both. Fine for personal/internal use — review before redistribution.
 
 ## Usage
 
 ```
-ostconverter <input.ost> [--out DIR] [--format eml|mbox]
+ostconverter <input.ost> [--out DIR] [--format eml|mbox] [--verbose]
 ```
+
+`-v`/`--verbose` logs each message as it is created, with its folder, output
+file, From, and Subject.
 
 Examples:
 
@@ -85,8 +104,21 @@ The sample fixture comes from the
 > re-add the IMAP account in new Outlook — the server already holds the mail and
 > no conversion is needed.
 
+## Body extraction
+
+The body is taken in this order of preference:
+
+1. **HTML** body (`PR_BODY_HTML`).
+2. **Plain text** body. The file's ASCII codepage is set to Windows-1252 on
+   open, otherwise libpff reports codepage-string plain bodies as "not
+   available" and they come out empty.
+3. **RTF** body. Outlook/Exchange often store the body *only* as compressed RTF
+   with no plain/HTML entry. `src/rtf.rs` reconstructs it: if the RTF is
+   encapsulated HTML (`\fromhtml1`, MS-OXRTFEX) the HTML is rebuilt; otherwise
+   the RTF is stripped to readable plain text.
+
 ## Limitations
 
-- Exports message **headers + body** (HTML preferred, plain-text fallback).
-  Attachments and non-mail items (contacts, calendar, tasks) are not exported.
+- Attachments and non-mail items (contacts, calendar, tasks) are not exported.
 - Encrypted/password-protected stores are not handled.
+- RTF deencapsulation is best-effort, not a full RTF reader.

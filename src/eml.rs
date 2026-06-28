@@ -75,6 +75,22 @@ pub fn mbox_entry(eml: &str) -> String {
     out
 }
 
+/// First value of header `name` (case-insensitive) from an assembled .eml,
+/// reading only the header block. Used for human-friendly verbose logging.
+pub fn header_value<'a>(eml: &'a str, name: &str) -> Option<&'a str> {
+    for line in eml.split("\r\n") {
+        if line.is_empty() {
+            break; // end of header block
+        }
+        if let Some((k, v)) = line.split_once(':') {
+            if k.trim().eq_ignore_ascii_case(name) {
+                return Some(v.trim());
+            }
+        }
+    }
+    None
+}
+
 /// Make a string safe to use as a single path component.
 pub fn sanitize(name: &str) -> String {
     name.chars()
@@ -153,6 +169,16 @@ mod tests {
         assert!(entry.contains("\n>From the start\n"));
         assert!(entry.contains("\nnormal line\n"));
         assert!(entry.ends_with("\n\n"));
+    }
+
+    #[test]
+    fn header_value_reads_header_block_only() {
+        let eml = "From: a@x.com\r\nSubject: Hello\r\n\r\nSubject: not-a-header\r\n";
+        assert_eq!(header_value(eml, "From"), Some("a@x.com"));
+        assert_eq!(header_value(eml, "subject"), Some("Hello")); // case-insensitive
+        assert_eq!(header_value(eml, "To"), None);
+        // body line after the blank separator is ignored
+        assert_ne!(header_value(eml, "Subject"), Some("not-a-header"));
     }
 
     #[test]
